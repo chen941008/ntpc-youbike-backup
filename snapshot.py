@@ -13,6 +13,18 @@ API_URL = (
 PREFIX = "raw/ntpc-youbike2"
 INTERVAL = timedelta(minutes=5)
 REQUIRED_FIELDS = {"sno", "sna", "sarea", "lat", "lng", "sbi_quantity", "bemp", "act", "mday"}
+# The feed lists 1,633 stations. A read during the city's hourly table refresh returns valid JSON
+# that stops partway through the station list, so fewer rows than this means "fetch again".
+MIN_STATIONS = 1600
+
+
+class PartialResponse(ValueError):
+    pass
+
+
+def station_count(body):
+    """Stations in a raw API page or a saved snapshot (bytes or str), without parsing it."""
+    return body.count(b'"sno"' if isinstance(body, bytes) else '"sno"')
 
 
 def utc_text(value):
@@ -48,7 +60,10 @@ def fetch_raw():
     request = Request(API_URL, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
     with urlopen(request, timeout=20) as response:
         body = response.read()
-    return datetime.now(timezone.utc), body.decode("utf-8-sig")
+    fetched_at, text = datetime.now(timezone.utc), body.decode("utf-8-sig")
+    if station_count(text) < MIN_STATIONS:
+        raise PartialResponse(f"{station_count(text)} stations, expected at least {MIN_STATIONS}")
+    return fetched_at, text
 
 
 def collect(s3, bucket, prefix, event_time, fetch=fetch_raw, clock=None):
