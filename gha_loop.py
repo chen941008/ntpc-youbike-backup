@@ -23,8 +23,25 @@ def git(*args):
     subprocess.run(["git", *args], check=True)
 
 
+def quiet(*args):
+    return subprocess.run(["git", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def on_remote(path):
+    return quiet("cat-file", "-e", f"@{{u}}:{path.as_posix()}")
+
+
+def reset_to_remote():
+    # A failed rebase leaves the work tree mid-conflict and blocks every later commit.
+    quiet("rebase", "--abort")
+    quiet("fetch", "-q")
+    quiet("reset", "-q", "--hard", "@{u}")
+
+
 def save(slot):
     path = Path(object_key(slot) + ".gz")
+    # The previous job in the chain may have pushed this slot after our checkout.
+    quiet("pull", "--rebase", "-q")
     if path.exists():
         return {"snapshot_slot": utc_text(slot), "status": "already_written"}
     for attempt in range(3):
@@ -45,9 +62,16 @@ def save(slot):
     git("commit", "-q", "-m", f"snapshot {utc_text(slot)}")
     for wait in (0, 5, 10, 20):
         time.sleep(wait)
-        if subprocess.run(["git", "pull", "--rebase", "-q"]).returncode == 0 and \
-                subprocess.run(["git", "push", "-q"]).returncode == 0:
+        if quiet("pull", "--rebase", "-q") and quiet("push", "-q"):
             return {"snapshot_slot": utc_text(slot), "status": "written", "fetched_at": utc_text(fetched_at)}
+        reset_to_remote()
+        if on_remote(path):
+            return {"snapshot_slot": utc_text(slot), "status": "already_written"}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(body, mtime=0))
+        git("add", str(path))
+        git("commit", "-q", "-m", f"snapshot {utc_text(slot)}")
+    reset_to_remote()
     return {"snapshot_slot": utc_text(slot), "status": "push_failed"}
 
 
